@@ -45,7 +45,7 @@ static PROMPT: LazyLock<Regex> =
 static CX_MENU: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?m)^\s*›\s*[0-9]+\.").unwrap());
 static CX_APPROVE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"to confirm or .* to cancel|(?m)^\s*Implement this plan\?").unwrap()
+    Regex::new(r"to confirm or [^\n]*\n?[^\n]*\bto\s+cancel|(?m)^\s*Implement this plan\?").unwrap()
 });
 
 /// Codex's questions and tool forms: "enter to submit answer | esc to interrupt".
@@ -53,9 +53,11 @@ static CX_INPUT: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"to submit( answer| all)?\s*\||Submit with unanswered questions\?").unwrap()
 });
 
-/// "Working (1m 03s • esc to interrupt)"; the hint is cut on a narrow pane.
-static CX_RUNNING: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"\((\d+h )?(\d+m )?\d+s •").unwrap());
+/// "Working (1m 03s • esc to interrupt)", the hint cut on a narrow pane. While a
+/// reply streams that row is gone, and the footer says "· esc to interrupt".
+static CX_RUNNING: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"\((\d+h )?(\d+m )?\d+s •|· [^·\n]* to interrupt").unwrap()
+});
 
 /// Codex's composer, `!` in shell mode.
 static CX_PROMPT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?m)^\s*[›!]\s").unwrap());
@@ -250,8 +252,14 @@ mod tests {
             assert_eq!(cx(&t), State::Running);
         }
         assert_eq!(cx("Working (0s • esc to in…\n\n› "), State::Running);
+        for footer in ["← for agents · esc to interrupt", "tab to queue message · esc to interrupt"] {
+            let t = format!("  Line 10 of a reply.\n\n› Ask Codex to do anything\n\n  {footer}");
+            assert_eq!(cx(&t), State::Running, "streaming: {footer}");
+        }
         let menu = "  Would you like to run the following command?\n\n› 1. Yes, proceed (y)\n  2. No (esc)\n\n  Press enter to confirm or esc to cancel";
         assert_eq!(cx(menu), State::Approve);
+        assert_eq!(cx(&menu.replace("to cancel", "to\n  cancel")), State::Approve, "wrapped");
+        assert_eq!(cx(&menu.replace("esc to", "esc\n  to")), State::Approve, "wrapped");
         let plan = "  Implement this plan?\n\n› 1. Yes, implement this plan\n  2. No\n\n  enter select · esc back";
         assert_eq!(cx(plan), State::Approve);
         let ask = "  Choose an option.\n\n  › 1. Option 1\n    2. Option 2\n\n  tab to add notes | enter to submit answer | esc to interrupt";
