@@ -323,14 +323,42 @@ pub(crate) fn probe_of(pane: &str) -> Option<Probe> {
     probe::read(server()?, pane)
 }
 
-/// Build a row for one pane, or `None` if it isn't a live agent pane worth
-/// showing.
-fn scan_pane(pid: &str, agent: &Agent, swin: &str, name: &str, cwd: &str, title: &str) -> Option<Row> {
-    let full = tmux::query(["capture-pane", "-p", "-t", pid]).ok()?;
-    if last_lines(&full, TAIL_LINES).trim().is_empty() {
+/// One agent pane as listed by [`list_panes`].
+struct Listed<'a> {
+    pid: &'a str,
+    agent: &'static Agent,
+    swin: &'a str,
+    name: &'a str,
+    cwd: &'a str,
+    title: &'a str,
+}
+
+impl<'a> Listed<'a> {
+    /// `None` when the line is malformed or the pane runs no known agent.
+    fn parse(line: &'a str) -> Option<Self> {
+        let f: Vec<&str> = line.splitn(6, '\t').collect();
+        let &[pid, command, swin, name, cwd, title] = f.as_slice() else {
+            return None;
+        };
+        let agent = agent::for_command(command)?;
+        Some(Listed { pid, agent, swin, name, cwd, title })
+    }
+}
+
+/// Build a row for each pane whose screen shows a live agent.
+fn scan_panes(panes: &[Listed]) -> Result<Vec<Row>> {
+    let pids: Vec<&str> = panes.iter().map(|p| p.pid).collect();
+    let screens = tmux::capture_all(&pids)?;
+    Ok(panes.iter().filter_map(|p| scan_pane(p, screens.get(p.pid)?)).collect())
+}
+
+/// Build a row for one pane from its screen, or `None` if that is blank.
+fn scan_pane(pane: &Listed, full: &str) -> Option<Row> {
+    let &Listed { pid, agent, swin, name, cwd, title } = pane;
+    if last_lines(full, TAIL_LINES).trim().is_empty() {
         return None;
     }
-    let Observation { state, question, .. } = observe(agent.kind, &full, probe_of(pid).as_ref());
+    let Observation { state, question, .. } = observe(agent.kind, full, probe_of(pid).as_ref());
     let (rank, glyph) = meta(state);
 
     Some(Row {
@@ -403,18 +431,8 @@ pub(crate) fn window_state(name: &str) -> Result<Option<(String, State)>> {
 /// Scan every agent pane across all sessions.
 fn full() -> Result<Vec<Row>> {
     let panes = list_panes()?;
-    let rows: Vec<Row> = panes
-        .lines()
-        .filter_map(|line| {
-            let f: Vec<&str> = line.splitn(6, '\t').collect();
-            if f.len() == 6 {
-                let agent = agent::for_command(f[1])?;
-                scan_pane(f[0], agent, f[2], f[3], f[4], f[5])
-            } else {
-                None
-            }
-        })
-        .collect();
+    let listed: Vec<Listed> = panes.lines().filter_map(Listed::parse).collect();
+    let rows = scan_panes(&listed)?;
     let prev = std::fs::read_to_string(cache_path()).ok();
     let prev: Option<Vec<Row>> =
         prev.map(|c| c.lines().filter_map(Row::from_cache_line).collect());
@@ -458,16 +476,9 @@ fn splice(pid: &str) -> Result<Vec<Row>> {
 
     // Add this pane's fresh row if it's still a live agent pane.
     let panes = list_panes()?;
-    if let Some(line) = panes.lines().find(|l| l.starts_with(&format!("{pid}\t"))) {
-        let f: Vec<&str> = line.splitn(6, '\t').collect();
-        if f.len() == 6 {
-            if let Some(agent) = agent::for_command(f[1]) {
-                if let Some(row) = scan_pane(f[0], agent, f[2], f[3], f[4], f[5]) {
-                    rows.extend(stamp(vec![row], Some(&old), now()));
-                }
-            }
-        }
-    }
+    let listed: Vec<Listed> =
+        panes.lines().filter_map(Listed::parse).filter(|p| p.pid == pid).collect();
+    rows.extend(stamp(scan_panes(&listed)?, Some(&old), now()));
     Ok(finalize(rows))
 }
 
