@@ -4,9 +4,9 @@
 //! that to a short display tag (shown as a column in the cockpit) and — for agents
 //! orchbus can *launch* — to a command-line builder used by `spawn`/`revise`/`fork`.
 //!
-//! Today only Claude Code is fully driveable; `codex`/`opencode` are registered so
-//! they're *detected* (the tag column stays legible in a mixed fleet), but their
-//! argv builder is not wired yet. Add a kind below to teach orchbus a new agent.
+//! Only Claude Code can be launched. `codex` and `fx` are read and approved from
+//! their own screens (`classify`), `opencode` is only detected; none of the three
+//! has an argv builder yet. Add a kind below to teach orchbus a new agent.
 
 use anyhow::{bail, Context, Result};
 use std::io::Write;
@@ -46,6 +46,7 @@ pub struct Launch<'a> {
 pub enum Kind {
     Claude,
     Codex,
+    Fx,
     Opencode,
 }
 
@@ -61,12 +62,19 @@ pub struct Agent {
 static REGISTRY: &[Agent] = &[
     Agent { tag: "CC", command: "claude", kind: Kind::Claude },
     Agent { tag: "CX", command: "codex", kind: Kind::Codex },
+    Agent { tag: "FX", command: "fx", kind: Kind::Fx },
     Agent { tag: "OC", command: "opencode", kind: Kind::Opencode },
 ];
 
 /// The agent behind a `pane_current_command`, or `None` if it isn't one we track.
 pub fn for_command(cmd: &str) -> Option<&'static Agent> {
     REGISTRY.iter().find(|a| a.command == cmd)
+}
+
+/// Whose screen a pane shows. An unknown command reads as Claude Code, which a
+/// wrapper script may be running.
+pub fn kind_of(cmd: &str) -> Kind {
+    for_command(cmd).map_or(Kind::Claude, |a| a.kind)
 }
 
 /// Short tag for a `pane_current_command` (the scanner's filter + display column).
@@ -80,7 +88,7 @@ impl Agent {
     pub fn argv(&self, o: &Launch) -> Option<Vec<String>> {
         match self.kind {
             Kind::Claude => Some(claude_argv(o)),
-            Kind::Codex | Kind::Opencode => None,
+            Kind::Codex | Kind::Fx | Kind::Opencode => None,
         }
     }
 }
@@ -186,6 +194,7 @@ mod tests {
     fn detect_maps_known_agents() {
         assert_eq!(detect("claude"), Some("CC"));
         assert_eq!(detect("codex"), Some("CX"));
+        assert_eq!(detect("fx"), Some("FX"));
         assert_eq!(detect("opencode"), Some("OC"));
         assert_eq!(detect("bash"), None);
         assert_eq!(detect("vim"), None);
@@ -285,7 +294,9 @@ mod tests {
 
     #[test]
     fn undriveable_agents_return_none() {
-        assert!(for_command("codex").unwrap().argv(&Launch::default()).is_none());
+        for cmd in ["codex", "fx", "opencode"] {
+            assert!(for_command(cmd).unwrap().argv(&Launch::default()).is_none());
+        }
     }
 
     #[test]

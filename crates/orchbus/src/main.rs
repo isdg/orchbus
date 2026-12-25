@@ -364,12 +364,13 @@ fn confirm(action: &str, n: usize, yes: bool) -> Result<bool> {
     Ok(matches!(line.trim(), "y" | "Y" | "yes"))
 }
 
-/// Re-capture PANE and send the key ONLY if the approve menu (❯ N.) is still
+/// Re-capture PANE and send the key ONLY if the approve menu is still
 /// showing — closing the race between orchbus's periodic scan and the keypress,
 /// so a stray key never lands on an idle/running/interrupted pane.
 fn approve(pane: &str, key: &str) -> Result<()> {
     let text = tmux::query(["capture-pane", "-p", "-t", pane]).unwrap_or_default();
-    if !probe::approvable(&text, scan::probe_of(pane).as_ref()) {
+    let kind = scan::kind_of(pane);
+    if !probe::approvable(kind, &text, scan::probe_of(pane).as_ref()) {
         return Ok(()); // menu gone, or the probe says nothing is asked -> no-op
     }
     let choice = match key {
@@ -377,7 +378,7 @@ fn approve(pane: &str, key: &str) -> Result<()> {
         d if d.len() == 1 && matches!(d.chars().next(), Some('1'..='9')) => d.parse().ok(),
         _ => return Ok(()),
     };
-    for k in keys::approve(choice) {
+    for k in keys::approve(kind, choice) {
         let mut args = vec!["send-keys", "-t", pane];
         args.extend(k.args());
         tmux::run(args)?;

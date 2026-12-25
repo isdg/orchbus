@@ -8,7 +8,7 @@ use crate::scan;
 use anyhow::{bail, Context, Result};
 use clap::Subcommand;
 use orchbus_agent::probe::{self, Probe, Server};
-use orchbus_agent::{classify, keys};
+use orchbus_agent::{agent, classify, keys};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -251,15 +251,16 @@ fn approve(r: &ApproveReq) -> Result<bool> {
     if r.choice.is_some_and(|c| !(1..=9).contains(&c)) {
         bail!("choice must be 1-9");
     }
-    let pane = pane(&r.uid)?;
+    let info = pane_of(&r.uid)?.with_context(|| format!("no pane for uid {}", r.uid))?;
+    let (pane, kind) = (info.pane, agent::kind_of(&info.command));
     let probe = probe_of(&pane);
     let screen = tmux(&["capture-pane", "-p", "-t", &pane])?;
     let pending = probe.as_ref().map(|p| p.tool_use_id.as_str());
     let named = r.tool_use_id.as_deref().is_none_or(|id| pending == Some(id));
-    if !named || !probe::approvable(&screen, probe.as_ref()) {
+    if !named || !probe::approvable(kind, &screen, probe.as_ref()) {
         return Ok(false);
     }
-    press(&pane, &keys::approve(r.choice))?;
+    press(&pane, &keys::approve(kind, r.choice))?;
     Ok(true)
 }
 
@@ -287,7 +288,7 @@ fn capture(r: &CaptureReq) -> Result<String> {
 fn state(uid: &str) -> Result<Value> {
     let p = pane_of(uid)?.with_context(|| format!("no pane for uid {uid}"))?;
     let screen = tmux(&["capture-pane", "-p", "-t", &p.pane])?;
-    let o = scan::observe(&screen, probe_of(&p.pane).as_ref());
+    let o = scan::observe(agent::kind_of(&p.command), &screen, probe_of(&p.pane).as_ref());
     Ok(json!({
         "pane": p.pane,
         "state": classify::label(o.state),

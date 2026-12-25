@@ -1,9 +1,10 @@
 ORCHBUS
 =======
 
-A tmux cockpit for driving many Claude Code sessions at once. When you run a
-dozen CC sessions across tmux panes, the bottleneck is you tabbing around to
-find which agent is blocked. orchbus scans every pane, shows all the CC
+A tmux cockpit for driving many Claude Code sessions at once, and Codex and
+fx ones beside them: seen and approved, not spawned. When you run a dozen
+sessions across tmux panes, the bottleneck is you tabbing around to
+find which agent is blocked. orchbus scans every pane, shows all the
 sessions in one popup with their current state and pending question, and lets
 you approve / respond to each from that one window — no tabbing.
 
@@ -295,10 +296,10 @@ hooks) is early access and can change between Claude Code releases.
 MAINTENANCE
 -------------------------------------------------------------------------------
 
-Without the probe it's screen-scraping, so the CC TUI changing its
-wording/glyphs can throw off classification. All the fragile patterns live in
-one module, crates/orchbus/src/classify.rs (the PATTERN TABLE — RATING,
-APPROVE_MENU, … regexes), used by both the scanner and the approve guard.
+Without the probe, and always for Codex and fx, it's screen-scraping, so a
+TUI changing its wording/glyphs can throw off classification. All the fragile patterns live in
+one module, crates/orchbus-agent/src/classify.rs (the PATTERN TABLE — RATING,
+APPROVE_MENU, … regexes; CX_ for Codex, FX_ for fx), used by both the scanner and the approve guard.
 Fix them there. The most robust signals are structural (the ❯ N. menu, the
 (Ns · elapsed timer) rather than English prose; prefer those when adjusting.
 
@@ -311,7 +312,7 @@ FILES
     crates/orchbus/src/main.rs      CLI: scan / approve / cancel / ui / open
     crates/orchbus/src/classify.rs  the PATTERN TABLE + classify / meta
                                     (shared)
-    crates/orchbus/src/scan.rs      enumerates CC panes, classifies each,
+    crates/orchbus/src/scan.rs      enumerates agent panes, classifies each,
                                     emits + caches the rows
     crates/orchbus/src/ui.rs        the fzf cockpit (binds + auto-refresh
                                     loop) and window opener

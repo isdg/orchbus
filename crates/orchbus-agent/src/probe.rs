@@ -2,6 +2,7 @@
 //! session, one file per tmux pane (contract v0 §5). It outranks the screen;
 //! a pane without a usable file is read from the screen alone.
 
+use crate::agent::Kind;
 use crate::classify::{shows_approve_menu, State};
 use crate::transcript::encode_cwd;
 use serde::Deserialize;
@@ -101,9 +102,15 @@ impl Probe {
 
 /// May an approval keystroke go to this screen? Only while the menu shows
 /// and, when the pane has a usable probe, the probe says it is asking.
-pub fn approvable(screen: &str, probe: Option<&Probe>) -> bool {
-    let menu = shows_approve_menu(screen);
-    probe.map_or(menu, |p| p.decide(State::Unknown, menu) == State::Approve)
+pub fn approvable(kind: Kind, screen: &str, probe: Option<&Probe>) -> bool {
+    let menu = shows_approve_menu(kind, screen);
+    of_kind(kind, probe).map_or(menu, |p| p.decide(State::Unknown, menu) == State::Approve)
+}
+
+/// Only Claude Code writes probes: another agent's pane may hold the one of a
+/// killed session that ran there before.
+pub fn of_kind(kind: Kind, probe: Option<&Probe>) -> Option<&Probe> {
+    probe.filter(|_| kind == Kind::Claude)
 }
 
 #[cfg(test)]
@@ -176,12 +183,20 @@ mod tests {
     fn approvable_needs_the_menu_and_an_agreeing_probe() {
         let menu = "Do you want to proceed?\n ❯ 1. Yes\n   2. No";
         let p = |s| parse(&probe(s), &server()).unwrap();
-        assert!(approvable(menu, None), "no probe: the screen decides");
-        assert!(!approvable("  ❯ ", None));
-        assert!(approvable(menu, Some(&p("approve"))));
-        assert!(!approvable("  ❯ ", Some(&p("approve"))), "dialog answered");
-        assert!(approvable(menu, Some(&p("running"))), "a dialog no hook saw");
-        assert!(!approvable(menu, Some(&p("input"))), "a question's menu");
-        assert!(!approvable(menu, Some(&p("idle"))), "the rating menu");
+        assert!(approvable(Kind::Claude, menu, None), "no probe: the screen decides");
+        assert!(!approvable(Kind::Claude, "  ❯ ", None));
+        assert!(approvable(Kind::Claude, menu, Some(&p("approve"))));
+        assert!(!approvable(Kind::Claude, "  ❯ ", Some(&p("approve"))), "dialog answered");
+        assert!(approvable(Kind::Claude, menu, Some(&p("running"))), "a dialog no hook saw");
+        assert!(!approvable(Kind::Claude, menu, Some(&p("input"))), "a question's menu");
+        assert!(!approvable(Kind::Claude, menu, Some(&p("idle"))), "the rating menu");
+    }
+
+    #[test]
+    fn a_leftover_probe_never_speaks_for_another_agent() {
+        let menu = " ❯ 1. Yes\n   2. No\nenter confirm    esc cancel";
+        let idle = parse(&probe("idle"), &server()).unwrap();
+        assert!(approvable(Kind::Fx, menu, Some(&idle)));
+        assert!(!approvable(Kind::Claude, menu, Some(&idle)));
     }
 }

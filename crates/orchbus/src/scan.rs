@@ -1,4 +1,4 @@
-//! Emit one row per Claude Code (CC) pane for the cockpit, and keep a cache so
+//! Emit one row per agent pane for the cockpit, and keep a cache so
 //! a single-pane rescan (after approve/cancel) updates instantly without
 //! re-scanning every pane.
 //!
@@ -16,7 +16,7 @@
 
 use crate::tmux;
 use anyhow::{Context, Result};
-use orchbus_agent::agent;
+use orchbus_agent::agent::{self, Agent, Kind};
 use orchbus_agent::classify::{classify, meta, shows_approve_menu, state_from_rank, State};
 use orchbus_agent::probe::{self, Probe, Server};
 use std::collections::HashMap;
@@ -281,10 +281,10 @@ pub(crate) struct Observation {
     pub(crate) source: &'static str,
 }
 
-pub(crate) fn observe(screen: &str, probe: Option<&Probe>) -> Observation {
+pub(crate) fn observe(kind: Kind, screen: &str, probe: Option<&Probe>) -> Observation {
     let text = last_lines(screen, TAIL_LINES);
-    let scraped = classify(&text);
-    let Some(p) = probe else {
+    let scraped = classify(kind, &text);
+    let Some(p) = probe::of_kind(kind, probe) else {
         return Observation {
             state: scraped,
             question: live_question(&text, scraped),
@@ -293,7 +293,7 @@ pub(crate) fn observe(screen: &str, probe: Option<&Probe>) -> Observation {
         };
     };
     // The whole visible screen: a tall dialog's menu can sit above the tail.
-    let state = p.decide(scraped, shows_approve_menu(screen));
+    let state = p.decide(scraped, shows_approve_menu(kind, screen));
     let asking = matches!(state, State::Approve | State::Input);
     Observation {
         state,
@@ -324,13 +324,13 @@ pub(crate) fn probe_of(pane: &str) -> Option<Probe> {
 }
 
 /// Build a row for one pane, or `None` if it isn't a live agent pane worth
-/// showing. `agent` is the already-detected agent tag (e.g. CC).
-fn scan_pane(pid: &str, agent: &str, swin: &str, name: &str, cwd: &str, title: &str) -> Option<Row> {
+/// showing.
+fn scan_pane(pid: &str, agent: &Agent, swin: &str, name: &str, cwd: &str, title: &str) -> Option<Row> {
     let full = tmux::query(["capture-pane", "-p", "-t", pid]).ok()?;
     if last_lines(&full, TAIL_LINES).trim().is_empty() {
         return None;
     }
-    let Observation { state, question, .. } = observe(&full, probe_of(pid).as_ref());
+    let Observation { state, question, .. } = observe(agent.kind, &full, probe_of(pid).as_ref());
     let (rank, glyph) = meta(state);
 
     Some(Row {
@@ -338,7 +338,7 @@ fn scan_pane(pid: &str, agent: &str, swin: &str, name: &str, cwd: &str, title: &
         since: 0,
         seen: 0,
         pid: pid.into(),
-        agent: agent.into(),
+        agent: agent.tag.into(),
         glyph: glyph.into(),
         swin: swin.into(),
         name: name.replace('\t', ""),
@@ -382,6 +382,12 @@ fn pane_for_window_in(listing: &str, name: &str) -> Option<String> {
     })
 }
 
+/// Whose screen a pane shows, asked of tmux.
+pub(crate) fn kind_of(pane: &str) -> Kind {
+    let cmd = tmux::query(["display-message", "-p", "-t", pane, "#{pane_current_command}"]);
+    agent::kind_of(cmd.unwrap_or_default().trim())
+}
+
 /// The live state of a spawned agent's window (by name), or `None` if it's gone.
 /// The `orchbus status <slug>` / `wait` core: resolve the window, capture its tail,
 /// classify it — reusing the same signals the cockpit does.
@@ -390,7 +396,7 @@ pub(crate) fn window_state(name: &str) -> Result<Option<(String, State)>> {
         return Ok(None);
     };
     let full = tmux::query(["capture-pane", "-p", "-t", &pid]).unwrap_or_default();
-    let state = observe(&full, probe_of(&pid).as_ref()).state;
+    let state = observe(kind_of(&pid), &full, probe_of(&pid).as_ref()).state;
     Ok(Some((pid, state)))
 }
 
@@ -402,8 +408,8 @@ fn full() -> Result<Vec<Row>> {
         .filter_map(|line| {
             let f: Vec<&str> = line.splitn(6, '\t').collect();
             if f.len() == 6 {
-                let tag = agent::detect(f[1])?;
-                scan_pane(f[0], tag, f[2], f[3], f[4], f[5])
+                let agent = agent::for_command(f[1])?;
+                scan_pane(f[0], agent, f[2], f[3], f[4], f[5])
             } else {
                 None
             }
@@ -455,8 +461,8 @@ fn splice(pid: &str) -> Result<Vec<Row>> {
     if let Some(line) = panes.lines().find(|l| l.starts_with(&format!("{pid}\t"))) {
         let f: Vec<&str> = line.splitn(6, '\t').collect();
         if f.len() == 6 {
-            if let Some(tag) = agent::detect(f[1]) {
-                if let Some(row) = scan_pane(f[0], tag, f[2], f[3], f[4], f[5]) {
+            if let Some(agent) = agent::for_command(f[1]) {
+                if let Some(row) = scan_pane(f[0], agent, f[2], f[3], f[4], f[5]) {
                     rows.extend(stamp(vec![row], Some(&old), now()));
                 }
             }
@@ -899,7 +905,7 @@ mod tests {
 
     #[test]
     fn observe_reads_the_screen_without_a_probe() {
-        let o = observe(MENU, None);
+        let o = observe(Kind::Claude, MENU, None);
         assert_eq!(o.state, State::Approve);
         assert_eq!(o.question, "Do you want to proceed?");
         assert_eq!((o.tool_use_id.as_str(), o.source), ("", "screen"));
@@ -907,7 +913,7 @@ mod tests {
 
     #[test]
     fn observe_takes_the_question_and_call_from_the_probe() {
-        let o = observe(MENU, Some(&probe("approve")));
+        let o = observe(Kind::Claude, MENU, Some(&probe("approve")));
         assert_eq!(o.state, State::Approve);
         assert_eq!(o.question, "Bash: git push");
         assert_eq!((o.tool_use_id.as_str(), o.source), ("t1", "probe"));
@@ -915,10 +921,10 @@ mod tests {
 
     #[test]
     fn observe_drops_the_question_once_nothing_is_asked() {
-        let o = observe("✻ Running (3s · esc to interrupt)", Some(&probe("approve")));
+        let o = observe(Kind::Claude, "✻ Running (3s · esc to interrupt)", Some(&probe("approve")));
         assert_eq!(o.state, State::Running, "dialog answered, tool running");
         assert_eq!((o.question.as_str(), o.tool_use_id.as_str()), ("", ""));
-        let o = observe(MENU, Some(&probe("idle")));
+        let o = observe(Kind::Claude, MENU, Some(&probe("idle")));
         assert_eq!((o.state, o.question.as_str()), (State::Idle, ""));
     }
 
@@ -926,7 +932,7 @@ mod tests {
     fn observe_keeps_a_menu_the_probe_missed() {
         let mut p = probe("running");
         p.question.clear();
-        let o = observe(MENU, Some(&p));
+        let o = observe(Kind::Claude, MENU, Some(&p));
         assert_eq!(o.state, State::Approve);
         assert_eq!(o.question, "Do you want to proceed?");
     }
