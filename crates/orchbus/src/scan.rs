@@ -246,9 +246,10 @@ fn format_list(rows: &[Row]) -> String {
         .join("\n")
 }
 
-/// Last N lines of `s`, rejoined.
+/// Last N lines of `s`, rejoined, less the blank rows under an inline TUI that
+/// has not filled its pane yet.
 pub(crate) fn last_lines(s: &str, n: usize) -> String {
-    let lines: Vec<&str> = s.lines().collect();
+    let lines: Vec<&str> = s.trim_end().lines().collect();
     let start = lines.len().saturating_sub(n);
     lines[start..].join("\n")
 }
@@ -694,6 +695,7 @@ mod tests {
     fn last_lines_takes_tail() {
         assert_eq!(last_lines("a\nb\nc\nd", 2), "c\nd");
         assert_eq!(last_lines("only", 25), "only");
+        assert_eq!(last_lines("a\nb\n\n  \n\n", 2), "a\nb", "a half-empty pane");
     }
 
     #[test]
