@@ -68,8 +68,10 @@ static FX_MENU: LazyLock<Regex> =
 static FX_APPROVE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"enter confirm\s+esc cancel").unwrap());
 
-static FX_INPUT: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"enter answer\s+(·\s+)?esc cancel").unwrap());
+/// fx's questions, and its card offering a retry when a turn is stuck.
+static FX_INPUT: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"enter answer\s+(·\s+)?esc cancel|enter run\s+esc cancel this turn").unwrap()
+});
 
 /// fx's activity row, "• Thinking (12s)", whose bullet blinks, and its retries.
 static FX_RUNNING: LazyLock<Regex> = LazyLock::new(|| {
@@ -298,6 +300,8 @@ mod tests {
         let ask = "  Which colour?\n    1) Red\n    2) Blue\n1–3 choose now    ↑↓ options    enter answer    esc cancel";
         assert_eq!(fx(ask), State::Input);
         assert_eq!(fx("enter answer · esc cancel"), State::Input);
+        let card = "  ▸ 1 Retry\n  ↑↓ choose   enter run   esc cancel this turn";
+        assert_eq!(fx(card), State::Input);
         assert_eq!(fx("  Thinking about Running a test.\n\n┃"), State::Idle);
         assert_eq!(fx("loading"), State::Unknown);
     }
